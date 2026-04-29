@@ -1,0 +1,22 @@
+{# Shared top navigation for v2 pages. Active link is highlighted via the
+   `active_page` variable passed from the route ("screener" / "analysis" /
+   "watchlists" / "compare" / "data-quality" / "sources" / "settings"). #}
+<nav class="v2-nav">
+  <div class="v2-nav-inner">
+    <a href="{{ url_for('home') }}" class="v2-brand">
+      <span class="v2-logo">▲</span>
+      <span>EquityScope</span>
+      <span class="v2-version">v2</span>
+    </a>
+    <div class="v2-nav-links">
+      <a href="{{ url_for('screener_page') }}" class="{{ 'active' if active_page == 'screener' else '' }}">Screener</a>
+      <a href="{{ url_for('dashboard') }}" class="{{ 'active' if active_page == 'analysis' else '' }}">Stock Analysis</a>
+      <a href="{{ url_for('watchlists_page') }}" class="{{ 'active' if active_page == 'watchlists' else '' }}">Watchlists</a>
+      <a href="{{ url_for('compare_page') }}" class="{{ 'active' if active_page == 'compare' else '' }}">Compare</a>
+      <a href="{{ url_for('events_page') }}" class="{{ 'active' if active_page == 'events' else '' }}">Events</a>
+      <a href="{{ url_for('data_quality_page') }}" class="{{ 'active' if active_page == 'data-quality' else '' }}">Data Quality</a>
+      <a href="{{ url_for('sources_page') }}" class="{{ 'active' if active_page == 'sources' else '' }}">Sources</a>
+      <a href="{{ url_for('settings_page') }}" class="{{ 'active' if active_page == 'settings' else '' }}">Settings</a>
+    </div>
+  </div>
+</nav>

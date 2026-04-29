@@ -1,0 +1,706 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
+project adheres to [SemVer](https://semver.org/).
+
+## [0.14.0] - 2026-04-29
+
+### Added — Multi-source verification + watchlist sparklines + polish
+
+**Multi-source price cross-validation**
+- `StooqYFinanceProvider.fetch()` now runs Stooq + yfinance in parallel
+  (same wall-clock as the slower of the two) and cross-validates last
+  close. When both providers succeed and agree within 2%, the price
+  metric earns `verified_source_count = 2` and confidence is bumped to
+  `"high"`.
+- `verified_count_for(ticker)` API exposed for downstream consumers.
+- `UniverseService.enrich()` propagates the count onto every price-derived
+  metric's `SourcedValue.verified_source_count`.
+- Source badges in Screener / Stock Analysis / Watchlists / Compare /
+  Events / Sources tooltip now show "✓ verified by N sources"; a green
+  ✓ dot appears next to the freshness label when ≥ 2.
+
+**Sparklines on Watchlist cards**
+- `/api/metrics` accepts `include_sparkline=true` + `sparkline_days` —
+  attaches `recent_closes` to each match (same shape as the screener's
+  card-view payload).
+- Watchlists page renders an SVG sparkline above each card's metric grid,
+  colour-coded green/red by net change. Honours the user's
+  `sparkDays` preference from Settings.
+
+### Tests
+- `tests/test_cross_validation.py` — 6 cases. Verified=2 on agreement,
+  =1 on disagreement, =1 when only yfinance succeeds, =1 when only Stooq
+  succeeds, =0 when both fail, cache hit doesn't re-fetch.
+- `tests/test_resolver_edges.py` — 12 cases. Empty / whitespace queries,
+  lowercase normalisation, universe substring matches, ambiguous-query
+  disambiguation, dot-suffix preservation, raw fallback for unknown
+  tickers, special-character safety (M&M.NS, BRK-B, 0700.HK, 005930.KS),
+  long-query handling.
+- All **134 tests pass** (was 116 in v0.13.0).
+
+### Smoke test (live data)
+- AAPL via /api/analyze/v2: price source = Yahoo Finance, verified=1
+  (Stooq gated by API key requirement, so only one source available).
+- /api/metrics with `include_sparkline=true` returns 30-close arrays for
+  AAPL ($270.11 latest) and MSFT ($423.91 latest).
+
+## [0.13.0] - 2026-04-29
+
+### Added — Settings page (PRD nav slot 7)
+
+**`/settings`** — final PRD nav slot wired up. Closes 100% of PRD nav.
+
+- **Preferences** (localStorage)
+  - Default landing page (Screener / Stock Analysis / Watchlists / Compare / Events / Data Quality)
+  - Sparkline range (30 / 60 / 90 / 180 days) — applied by Compare page
+  - Compact table density default — applied by Screener
+  - Open Screener in card view by default — applied by Screener
+- **Watchlists management** — list / rename / delete from settings page directly.
+- **Custom Screener Presets management** — list / delete saved presets.
+- **Server Info** — version, Python, platform, URL prefix, TLS status,
+  trusted hosts, auto-shutdown config, universe size, cache stats.
+- **Clear server cache** button — forces re-fetch of live data
+  (CSRF-protected: requires loopback peer + trusted Origin).
+- **Reset all preferences** — wipes every localStorage key the app uses.
+- About section with repo link.
+
+**Backend endpoints**
+- `GET /api/settings/server-info` — JSON with all server state.
+- `POST /api/settings/clear-cache` — drops `_enriched_cache` (loopback +
+  trusted-Origin only; same CSRF guard as `/api/shutdown`).
+
+**Default-landing redirect**
+- Screener page (`/`) now reads `equityscope.prefs.landing` on load and
+  redirects accordingly — only when the user is on `/` with no query
+  string, so deep-links keep working.
+
+### Tests
+- `tests/test_settings.py` — 7 cases: settings route renders, server-info
+  payload shape, version string, clear-cache CSRF rejection (no Origin /
+  untrusted Origin → 403; trusted Origin → 200), Settings link present
+  in nav.
+- All **116 tests pass** (was 109 in v0.12.0).
+
+### PRD coverage
+**100% of the 7 navigation pages now built.** Build Steps 1–7 all
+complete + Settings page wired. Outstanding items are minor (multi-
+provider verification for `verified_source_count > 1`; investor-day
+events not in any free public source).
+
+## [0.12.0] - 2026-04-29
+
+### Added — Build Steps 5 + 6 + 7 (Data Quality + Events + Scenario Recommendation)
+
+**Build Step 5: Data Quality Command Center** (`/data-quality`)
+- Source-audit table over the live enrichment cache: ticker × metric ×
+  source × URL × retrieved-at × freshness × confidence × warning.
+- Hero stats: counts by freshness category (real-time / delayed / prev /
+  cached / historical / mock / unavailable).
+- Filter controls (ticker contains, freshness, confidence).
+- CSV + JSON export of the full audit.
+- Refresh button forces a re-pull.
+- New endpoints:
+  - `GET /api/data-quality/audit` — complete audit rows + counts
+  - `GET /api/data-quality/stats` — summary % (fresh / stale / mock / missing)
+
+**Build Step 6: Events / Catalyst Calendar** (`/events`)
+- New `EventsProvider` (`providers/events.py`) using yfinance `.calendar`,
+  `.info`, and `.actions`. Returns SourcedValue for earnings_date,
+  dividend_date, ex_dividend_date, split_date. Failed lookups surface as
+  `freshness="unavailable"` with explicit warning — never fabricated.
+- Wired into `UniverseService.events`; populated lazily on demand.
+- New endpoints:
+  - `GET /api/events?ticker=`
+  - `POST /api/events/calendar` — batch (≤30 tickers) for watchlist /
+    custom views.
+- New page `/events` — pulls events for the user's local watchlist by
+  default, falls back to a custom-tickers input box. Shows date / event /
+  ticker / source / freshness / confidence rows sorted by upcoming date.
+- Stock Analysis "Events" tab now renders real events with source URLs.
+
+**Build Step 7: Scenario-Based Recommendation**
+- New `calc/recommendation.build_scenario()` returns the full PRD shape:
+  - `base_case` — narrative anchored on price vs MAs + P/E zone
+  - `upside_case` — natural targets (200D reclaim, 52W high re-test, ROC)
+  - `downside_case` — failure points (lose 50D, break 200D, fail 52W low,
+    overbought RSI)
+  - `technical_trigger` — bullish / bearish / continuation / mixed
+  - `invalidation_level` — closer of 200D MA / 52W low
+  - `confidence_reason` — why this rating, score-driven
+  - `final_rating` — Buy / Watch / Avoid
+  - `time_horizon` — rating-aware (1–3 mo Buy, 2–6 wk Watch, 4–8 wk Avoid)
+  - `catalysts` — pulled from EventsProvider when available, plus generic
+    sector + peer-earnings entries.
+- `/api/analyze/v2` now embeds `scenario` (and `events`) in the response.
+- Stock Analysis "Recommendation" tab redesigned: rating banner +
+  confidence reason + time horizon + 3-card scenario grid (Base / Upside
+  / Downside) + Technical Trigger + Invalidation Level + Catalysts.
+
+**Nav** — `_nav.html` activates Events + Data Quality links (were "Coming
+soon" in v0.11.0).
+
+### Tests
+- `tests/test_recommendation.py` — 10 cases. Required-keys shape, rating
+  enum, strong-setup → Buy, overbought → Avoid, low-data → Watch, trigger
+  uses MAs, invalidation uses MA / 52W low, catalysts pull from events,
+  empty-events fallback, non-empty cases.
+- `tests/test_events_and_dq.py` — 11 cases. EventsProvider returns
+  expected keys on yfinance failure; /api/events + /api/events/calendar
+  validation + payload shape; /api/data-quality/audit + /stats payload
+  shape; /events + /data-quality routes render.
+- All **109 tests pass** (was 87 in v0.11.0).
+
+### Smoke test (live data)
+- AAPL: events resolve dividend 2026-02-12, ex-div 2026-02-09, split
+  2020-08-31; earnings unavailable from yfinance — surfaces as
+  `freshness="unavailable"` with warning, never fabricated.
+- Scenario rating "Watch" with continuation trigger anchored on $260.56
+  (50D MA) / $254.21 (200D MA), invalidation at 200D MA.
+- Data Quality command center: 208 metrics across 13 cached tickers;
+  97.6% fresh, 0% stale, 0% mock, 2.4% unavailable.
+
+## [0.11.0] - 2026-04-29
+
+### Added — Build Step 2 (Stock Analysis 8-tab redesign + interactive charts + peer matrix v2)
+
+**Stock Analysis page rebuilt** (`/app`) with 8 PRD-spec tabs:
+1. **Snapshot** — full metric grid + score overview + peer-summary tags.
+2. **Chart** — interactive candlestick / line toggle, MA20/50/200 overlays,
+   volume histogram pane, RSI 14 sub-pane (with 30/70 reference lines),
+   ROC 14D sub-pane, 52-week high/low price lines, date-range buttons
+   (1M/3M/6M/1Y/3Y/5Y/Max), live crosshair tooltip showing date + OHLC +
+   volume + RSI + ROC. Falls back to line chart with warning if OHLC
+   incomplete.
+3. **Value** — score + reasons + warnings + input table with source badges
+   for P/E, forward P/E, P/B, dividend yield, % from low, market cap.
+4. **Momentum** — score + reasons + warnings + input table for 5D / ROC /
+   RSI / vs 20D / 50D / 200D MA distances.
+5. **Peers** — full PRD-format matrix
+   `Metric \| Input Stock \| Peer Median \| Peer Rank \| Better/Worse \| Source Quality`
+   plus a peer roster table with row-click navigation.
+6. **Events** — currently shows
+   "Data unavailable. No reliable free/public source found." per spec
+   (placeholder until Build Step 6).
+7. **Recommendation** — interim Buy/Watch/Avoid banner derived from scores;
+   notes that Build Step 7 will add Base/Upside/Downside cases, Technical
+   Trigger, Invalidation Level, Confidence Reason.
+8. **Sources** — per-stock audit table covering every metric with source
+   name, URL, retrieved-at, freshness, confidence, warning. CSV export.
+
+**Charting**
+- Self-hosted Lightweight Charts 4.2.0 (`static/vendor/`, ~160 KB) — keeps
+  CSP `script-src 'self'` intact.
+- Multi-pane chart with separate priceScaleIds for vol / rsi / roc.
+
+**Backend API**
+- `GET /api/ohlcv?ticker=&days=` — returns full OHLCV bars, source, freshness,
+  has_ohlc flag. Used by the Chart tab.
+- `POST /api/analyze/v2` — accepts `{ticker, peer_tickers?}`. Returns
+  `{input, peers, peer_matrix, history_source}`. Defaults peer discovery to
+  same-sector tickers from the curated universe.
+- `_peer_matrix()` builder computes median + rank + better/worse + source
+  quality across 13 PRD-required metrics, with summary booleans.
+
+**Tests**
+- `tests/test_analyze_v2.py` — 11 cases covering /api/ohlcv (invalid ticker,
+  default bars, days clamping), /api/analyze/v2 (full payload shape, all
+  required matrix metrics, summary keys, explicit peer override, rank
+  bounds), and /app route 8-tab structure.
+- All **87 tests pass** (was 76 in v0.10.0).
+
+### Smoke test (live data)
+- AAPL: 252 bars OHLCV from Yahoo Finance, 12 peers, scores V=10 M=90 Q=75
+  R=0 DC=100, peer-matrix shows P/E rank 7/12 vs peer median 30.2 (Worse).
+
+## [0.10.0] - 2026-04-29
+
+### Added — Build Step 1 complete (Screener parity with PRD)
+
+**Scoring on 0–100 scale per PRD weights**
+- `value_score`: +20 P/E ≤ 10, +15 below peer median, +20 within 10% of low,
+  +10 mcap ≥ $2B, +10 dividend > 2%, -15 P/E unavailable.
+- `momentum_score`: +15 each for 5D / ROC14 / ROC21 / RSI 40-70, +10 each
+  for above 20D / 50D / 200D MA, -15 RSI > 70, -20 below 200D MA, -15 both
+  ROC negative.
+- `quality_score`: +35 mega-cap, +20 large-cap, +20 dividend payer,
+  +15 P/B ≤ 5, +10 high liquidity, +10 defensive sector, +10 price + fund
+  both resolved.
+- `risk_score`: higher = riskier. +25 RSI > 70, +25 below 200D MA, +15 low
+  volume, +15 P/E missing, +10 small cap, +10 stale data, +10 near 52W high,
+  +10 both ROC negative.
+- `data_confidence_score`: 60% coverage + 30% freshness + 10% completeness
+  bonus, minus 5 per mock-flagged metric.
+- All clamped 0–100. Labels: Excellent (≥85), Good (≥65), Mixed (≥40),
+  Weak (≥20), Poor.
+
+**Filter engine — 32 filter kinds covering full PRD list**
+- Cheap: sector / country / region / exchange / **currency / industry /
+  listing_type**.
+- Range: price min/max, mcap min/max, P/E min/max, **P/B min/max**,
+  **dividend min/max**, **volume min/max**, RSI min/max, perf5d min/max,
+  **ROC14 min/max, ROC21 min/max**, pct_from_low min/max, **pct_from_high_max**.
+- Boolean: above_ma20 / above_ma50 / above_ma200, **exclude_unavailable_pe,
+  exclude_unavailable_mcap, exclude_stale, require_history**.
+- Score-based: **min_data_confidence** — engine now accepts `score_fn`
+  callback and filters using computed scores.
+
+**Presets — all 6 PRD-required**
+- Value Near Lows, Momentum Leaders, Quality Large Caps, Oversold Watchlist,
+  **Breakout Candidates** (new), **Data Reliable Only** (new). Plus 6 extras
+  (trend followers, mega caps, indian banks, japan industrials, europe tech,
+  dividend payers). 12 total.
+
+**Custom user-saved presets**
+- Saved to `localStorage["equityscope.customPresets"]`. "Save current
+  filters as preset" button names + persists. New "My Presets" tab in
+  filter sidebar.
+
+**Filter UI**
+- Sidebar reorganised into collapsible sections (Universe / Price &
+  Liquidity / Valuation / Momentum / Data Quality) with all 32 filters
+  exposed.
+
+**Results table**
+- All PRD columns now available: Company, Ticker, Exchange, Country,
+  Sector, **Industry**, **Currency**, Price, Market Cap, P/E, % from low,
+  5D %, RSI, **ROC 14D**, **ROC 21D**, Value, Momentum, **Quality**,
+  **Risk**, **Data Confidence**, Source.
+- **Column visibility controls** (⚙ Columns button) grouped by Overview /
+  Valuation / Momentum / Quality / Risk / Data; persisted in localStorage.
+- **Compact mode** toggle (smaller row height, smaller scores).
+- **Multi-select rows** + bulk action bar:
+  - Add to watchlist (any list)
+  - Compare (2–6 selected)
+  - **Export CSV** / **Export JSON**
+  - Clear selection
+
+**Card view**
+- **Mini sparklines** (60-day SVG, colour-coded by net change) on every
+  card. Backend `/api/screener/run` now accepts `include_sparkline=true`
+  and returns `recent_closes` per match.
+- All score bars + source badges visible.
+
+**"Why this score?" modal**
+- Click any score bar → modal with reasons, warnings, source URLs.
+  Works in both table and card views.
+
+### Tests
+- `test_scoring.py` — rewritten for the 0–100 scale with PRD weights.
+  Covers max-points, zero-bound, mock penalty, partial-data scenarios.
+- `test_screener_engine.py` — adds tests for new filter kinds:
+  currency_in, industry_in, above_ma20, pct_from_high_max,
+  exclude_unavailable_pe, score-aware min_data_confidence, breakout +
+  data_reliable preset structure.
+- All **76 tests pass** (was 65 in v0.9.0).
+
+### API
+- `POST /api/screener/run` accepts:
+  - `preset` or `filters` (existing)
+  - `include_sparkline: bool` (new)
+  - `sparkline_days: int` (new, 20–250, default 60)
+- Engine now returns `score_cache` so the route can avoid recomputing
+  scores after they're already calculated for filter evaluation.
+
+### Models
+- `StockMetrics` gains optional `recent_closes: List[float]` for
+  sparkline payloads.
+
+## [0.9.0] - 2026-04-28
+
+### Added — Watchlists + Compare (Build Steps 3 + 4)
+
+**Watchlists** (`/watchlists`)
+- localStorage-backed (no login per spec). Schema:
+  `{version, watchlists: {name → ticker[]}, active}`.
+- Default lists seeded: "My Watchlist", "Value Candidates",
+  "Momentum Candidates".
+- Create / rename / delete custom lists; protected against deleting
+  the last remaining list.
+- Add ticker via input box, remove via ✕ on each card.
+- Refresh-all button → `POST /api/metrics`.
+- Sort by ticker / value / momentum / risk / data confidence / 5D /
+  market cap / P/E.
+- Multi-select checkboxes → "Compare selected" button → routes to
+  `/compare?tickers=…`.
+- Stored in `localStorage["equityscope.watchlists"]`. Browser-only,
+  no sync.
+
+**Compare** (`/compare`)
+- Side-by-side comparison for 2–6 stocks.
+- Hydrates from `?tickers=AAPL,MSFT,…` query string.
+- Metric matrix covers price, market cap (USD), P/E, forward P/E,
+  P/B, dividend yield, 5D performance, RSI, ROC 14/21, MAs (20/50/200),
+  % from 52W low, average volume, plus all five score bars.
+- Per-ticker SVG sparkline (90-day, no external lib, colour-coded
+  green/red by net change).
+- "Relative highlights" section auto-derives: cheapest by P/E,
+  strongest momentum, highest data confidence, riskiest stock.
+
+**Screener integration**
+- ⭐ button on every screener row + card. Click toggles ticker in/out
+  of every watchlist. State syncs immediately across the page.
+
+**API**
+- `POST /api/metrics` — batch enrich up to 12 tickers. Returns
+  `StockMetrics + scores` for each. Validates ticker format, preserves
+  caller order. No CSRF check (read-only endpoint).
+- `GET /api/sparkline?ticker=…&days=N` — closes-only series capped
+  20–750 days. Used by the compare page.
+
+**Provider extension**
+- `UniverseService.enrich_ticker(ticker)` — accepts any resolvable
+  ticker (not just universe rows); synthesises a row from
+  suffix-based metadata when missing.
+- `UniverseService.fetch_history_for(ticker)` — exposes raw OHLC for
+  the sparkline endpoint.
+
+**Nav**
+- `_nav.html` — Watchlists + Compare links activated (were "Coming
+  soon" in v0.8.0). Active-link highlight per route.
+
+**Tests**
+- `tests/test_watchlists_api.py` — 10 cases. Patches
+  `UniverseService.enrich_ticker` + `fetch_history_for` to skip the
+  network so tests run offline. Covers route renders, batch
+  validation (empty / too many / invalid characters), order
+  preservation, scores attachment, sparkline clamp.
+- All **65 tests pass** (was 55 in v0.8.0).
+
+## [0.8.0] - 2026-04-28
+
+### Added — v2 Screener (first deliverable)
+
+The app pivots from "analyze one stock" to "discover stocks". The Screener
+is now the default landing page (was: marketing page → moved to `/welcome`).
+
+**Provider abstraction** (`providers/`)
+- `HistoricalPriceProvider` — Stooq CSV → yfinance fallback, with an
+  in-memory TTL cache. Source name + URL bubbled up via `source_for()`.
+- `FundamentalsProvider` — yfinance `.info` best-effort, deps coerced
+  through `_to_float()` to handle string-typed numbers.
+- `SymbolResolver` — wraps the existing `resolver.search()`.
+- `MockProvider` — deterministic synthetic data labelled
+  `freshness="mock"` and never silently mixed with real data.
+- `UniverseService` — orchestrator: loads `universe_global.csv`, enriches
+  rows in parallel, falls back to mock per-row only when both Stooq and
+  yfinance return nothing.
+
+**Calc layer** (`calc/`)
+- `calc.indicators` — pure-math `simple_ma`, `rsi`, `roc`, `perf`,
+  `fifty_two_week_*`, `compute_indicators` (no DataFrames in the public
+  API → trivially unit-testable).
+- `calc.scoring` — `value_score` (max 4), `momentum_score` (max 7),
+  `quality_score` (max 4), `risk_score` (5 - penalties),
+  `data_confidence_score`. Each `Score` carries reasons + warnings +
+  `source_urls`. `score_all()` returns the full bundle.
+
+**Screener engine** (`screener/`)
+- Two-phase filter engine: cheap filters (sector / country / region /
+  exchange — no network) run first, then enrichment, then expensive
+  filters (price / mcap / P/E / RSI / perf / MA). Caps enrichment to 60
+  per request to bound latency; emits warning if more candidates exist.
+- 9 built-in presets covering value, momentum, trend-following,
+  mega-caps, regional cuts (Indian banks, Japan industrials, European
+  tech), oversold-bounce, dividend payers.
+
+**Typed data models** (`models.py`)
+- Python dataclasses 1:1 with the spec's TypeScript types. `SourcedValue`
+  carries provenance (source, retrieved-at, freshness, confidence,
+  warning) for every metric.
+
+**Routes / templates**
+- `/` (default) → Screener
+- `/screener` → Screener (alias)
+- `/sources` → Provider health page
+- `/welcome` → former marketing landing
+- `/app` → existing single-stock dashboard (unchanged)
+- `templates/_nav.html` — shared v2 nav bar
+- `templates/screener.html` + `static/screener.css` — sortable table,
+  card view toggle, source-quality badges, value/momentum score bars,
+  preset sidebar, custom filter builder
+- `templates/sources.html` — provider summary
+
+**API**
+- `GET /api/screener/presets` — list of built-in presets
+- `POST /api/screener/run` — `{preset}` or `{filters}` payload
+- `GET /api/sources/health` — provider + universe stats
+
+### Tests
+- `tests/test_indicators.py` — 14 cases covering MA / RSI / ROC / perf /
+  52-week / full bundle.
+- `tests/test_scoring.py` — 9 cases for all five score functions and
+  `score_all()`.
+- `tests/test_screener_engine.py` — 9 cases using a `StubUniverse` so
+  filter/preset logic is verified without network.
+
+All 55 tests pass.
+
+### Hardening
+- Flask configured `allow_nan_values=False`; results recursively scrubbed
+  via `_scrub_nan()` so NaN closes from Stooq holidays don't leak into
+  JSON.
+- `_filters_from_payload` validates filter `kind` against an allow-list
+  and caps payload to 32 filters.
+
+## [0.7.0] - 2026-04-27
+
+### Security
+- **LAN exposure removed.** Daemon now binds `127.0.0.1` instead of
+  `0.0.0.0`. The hostname `Global-Stock-Analyser` resolves locally via
+  `/etc/hosts`, so the URL still works for the user — but no other
+  device on the Wi-Fi can reach the server. Closes a DoS vector where
+  any LAN attacker could have hammered `/api/shutdown`.
+- **CSRF defense on `/api/shutdown`.** Endpoint now requires both a
+  loopback peer (`request.remote_addr` is 127.0.0.0/8 or ::1) AND an
+  `Origin` / `Referer` header whose host is in `TRUSTED_HOSTS`. A
+  malicious cross-origin site (or curl without proper headers) gets
+  HTTP 403. Browser `beforeunload` beacons still work — they include
+  `Origin` automatically.
+- **Server header sanitised.** Replaces Werkzeug's
+  `Werkzeug/X.Y Python/Z.Z` banner with `Server: EquityScope`,
+  reducing fingerprinting surface for scanners.
+- New tests cover CSRF block, untrusted-Origin block, server-header
+  strip, and host-header allow-list.
+
+### Notes
+- The Werkzeug dev server still emits its own `Server` header before
+  ours; production (gunicorn) doesn't, so the dual header is a dev-mode
+  quirk only. Browsers use the last one (`EquityScope`).
+
+## [0.6.7] - 2026-04-27
+
+### Fixed
+- **mkcert failed with `permission denied` on `rootCA-key.pem`.** A prior
+  install ran mkcert under sudo, which wrote
+  `~/Library/Application Support/mkcert/` as root. Subsequent user-level
+  runs couldn't read the CA key. Installer now detects an orphaned
+  root-owned CAROOT and removes it via a single admin prompt before
+  running mkcert again as the user.
+
+## [0.6.6] - 2026-04-27
+
+### Fixed
+- **`mkcert -install` failed under sudo** with
+  `SecTrustSettingsSetTrustSettings: The authorization was denied since
+  no user interaction was possible`. macOS blocks trust-store changes
+  from non-interactive elevated processes (like osascript-with-admin).
+- New install split: the user-level `Install-Browser-Mode.command`
+  downloads mkcert and runs `mkcert -install` (login keychain) +
+  `mkcert -cert-file ...` BEFORE asking for sudo. Cert files land in
+  `/tmp/equityscope_certs_$$/`.
+- The sudo-elevated `install_daemon.sh` now reads pre-issued certs from
+  `USER_CERTS` env var; it no longer attempts mkcert-install itself.
+- Falls back to `openssl` self-signed + System-keychain trust if mkcert
+  certs aren't provided (e.g. download failed).
+- `Uninstall-Browser-Mode.command` runs `mkcert -uninstall` as the user
+  (correct context for login-keychain changes) before invoking sudo.
+
+### Changed
+- mkcert binary now caches in the project's own `bin/` (gitignored)
+  rather than `/usr/local/.../bin/`, since it's needed in the user
+  context, not the daemon's.
+
+## [0.6.5] - 2026-04-27
+
+### Added
+- **mkcert integration** — installer now downloads the
+  [mkcert](https://github.com/FiloSottile/mkcert) standalone binary and uses
+  it to install a local Certificate Authority into the macOS System
+  keychain, then issue a leaf cert signed by that CA. Result: browsers
+  show a green padlock with no warnings, no bypass needed. mkcert binary
+  is cached at `/usr/local/global-stock-analyser/bin/mkcert`.
+- Falls back to `openssl` self-signed + `security add-trusted-cert` if
+  the mkcert download fails (no network / GitHub down).
+- Uninstaller now runs `mkcert -uninstall` to remove the local CA from
+  the trust store before deleting the project tree.
+
+### Why mkcert vs raw self-signed
+- Self-signed certs added to System keychain trust still trip browser
+  policy in many Chrome configurations. mkcert generates a real CA,
+  which is the canonical way to get a trusted cert for a local
+  hostname without a public DNS / ACME path.
+
+## [0.6.4] - 2026-04-27
+
+### Fixed
+- **HSTS made cert errors unbypassable.** v0.4.0 added
+  `Strict-Transport-Security: max-age=31536000` on TLS responses.
+  Combined with a self-signed cert, Chrome refused any "Advanced →
+  Proceed" path on `global-stock-analyser`, showing only the dead-end
+  warning page. Removed HSTS — TLS still on, but the browser now
+  accepts the trusted self-signed cert (or allows bypass).
+- HSTS is anti-pattern for self-signed local hostnames; will not be
+  re-added until the project supports a properly issued cert.
+
+## [0.6.3] - 2026-04-27
+
+### Fixed
+- **Browser blocked URL with `NET::ERR_CERT_AUTHORITY_INVALID`.** Self-signed
+  cert wasn't in the macOS trust store. Installer now runs:
+  `security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain`
+  on the generated cert, so Chrome / Safari / Firefox accept it without
+  warnings. Uninstaller removes it.
+- New double-click helper `Trust-Certificate.command` for users who already
+  installed but still see the warning — adds the existing cert to System
+  trust without reinstalling the daemon.
+
+## [0.6.2] - 2026-04-27
+
+### Fixed
+- **Daemon crashed with `ModuleNotFoundError: No module named 'flask'`.**
+  The plist pointed at `/usr/bin/python3` (system Python), whose user-site
+  packages aren't visible to root. Daemon entered a KeepAlive crashloop.
+- The installer now creates a self-contained virtualenv at
+  `/usr/local/global-stock-analyser/venv` and installs project deps inside
+  it. The plist's `ProgramArguments[0]` is rewritten to that venv's
+  `python`, so the daemon no longer depends on user-site packages or
+  system Python upgrades.
+- `chown -R root:wheel` on `/usr/local/global-stock-analyser` after rsync
+  so the install dir is fully root-owned (previous partial runs had left
+  user-owned dirs behind).
+- rsync now `--exclude venv` and `--exclude certs` so reinstall preserves
+  these between runs.
+
+## [0.6.1] - 2026-04-27
+
+### Fixed
+- **iCloud TCC blocked daemon install.** macOS rejects elevated processes
+  (osascript-with-admin / sudo) that read scripts from
+  `~/Library/Mobile Documents/com~apple~CloudDocs/...`. Symptom:
+  `Operation not permitted (126)` when double-clicking
+  `Install-Browser-Mode.command`.
+- New install flow:
+  1. User-level `Install-Browser-Mode.command` rsyncs the project to
+     `/tmp/equityscope_stage_$$/` (no privilege issue with iCloud).
+  2. Copies `install_daemon.sh` to `/tmp` too.
+  3. osascript runs the `/tmp` install script with admin rights.
+  4. The install script copies the staged tree to
+     `/usr/local/global-stock-analyser/` and bootstraps the LaunchDaemon
+     pointing at that path — completely outside iCloud.
+- Uninstaller mirrors the staging flow and also removes
+  `/usr/local/global-stock-analyser`.
+
+## [0.6.0] - 2026-04-27
+
+### Added — Terminal-independent "browser-only" mode
+- `Install-Browser-Mode.command` — double-click in Finder. macOS native
+  password dialog (osascript), then installs a system LaunchDaemon that
+  runs the HTTPS server on port 443 always-on. After install, opening
+  https://Global-Stock-Analyser/Local in any browser just works — no
+  Terminal, no relaunching.
+- `Uninstall-Browser-Mode.command` — companion uninstaller; bootouts
+  the daemon and removes the plist.
+- `scripts/install_daemon.sh` — renders plist template, installs deps
+  if missing, ensures /etc/hosts entry, generates cert, bootstraps
+  LaunchDaemon, waits for HTTPS readiness.
+- `scripts/uninstall_daemon.sh` — companion script.
+- `scripts/com.equityscope.global.plist.template` — plist template with
+  `__PYTHON__` and `__PROJECT_ROOT__` placeholders. Daemon runs with
+  `AUTO_SHUTDOWN=0` (always-on); manual mode via `.command` keeps the
+  idle-shutdown behaviour.
+
+### Modes summary
+- **Browser-only** (Install-Browser-Mode.command): always-on system daemon.
+- **Manual** (Global-Stock-Analyser.command): on-demand, idle auto-exit.
+- **Dev** (`python app.py` or `scripts/run_secure.sh`): same as manual.
+
+## [0.5.0] - 2026-04-27
+
+### Added
+- **Browser-driven lifecycle.** Server starts on demand via the Finder
+  launcher and shuts down when the last tab closes — no manual stop.
+- `Global-Stock-Analyser.command` — double-click launcher that triggers
+  a native macOS admin password dialog (osascript), starts the HTTPS
+  server detached, waits for readiness, and opens the browser.
+- `/api/heartbeat` endpoint — frontend pings every 10s while the page is
+  open; server tracks last-activity timestamp.
+- `/api/shutdown` endpoint — frontend fires `navigator.sendBeacon` on
+  `beforeunload` for prompt graceful exit.
+- Background idle watcher — exits the process if no request seen for
+  `IDLE_TIMEOUT` seconds (default 45). Disable with `AUTO_SHUTDOWN=0`.
+
+### Notes
+- The launcher reuses an already-running server: clicking it a second
+  time just opens the browser without re-prompting for sudo.
+- If beacon delivery fails (network drop, force-quit), the idle watcher
+  ensures the server still exits within the timeout.
+
+## [0.4.0] - 2026-04-27
+
+### Added
+- **HTTPS support** — app now serves TLS when `SSL_CERT` and `SSL_KEY` env
+  vars point to PEM files. HSTS header sent on TLS responses.
+- **URL prefix mount** — `URL_PREFIX=/Local` env var mounts the entire app
+  under that prefix via Werkzeug `DispatcherMiddleware`. All `url_for()`
+  links and template-injected JS API base URLs respect the prefix.
+- **Host-header allow-list** — `TRUSTED_HOSTS` env var rejects requests
+  whose `Host` header isn't on the list (defense vs. Host-header injection
+  / DNS rebinding).
+- **`scripts/gen_cert.sh`** — generates self-signed TLS cert with SAN for
+  `Global-Stock-Analyser`, `localhost`, and `127.0.0.1`.
+- **`scripts/setup_hosts.sh`** — adds `127.0.0.1 Global-Stock-Analyser` to
+  `/etc/hosts` (idempotent, sudo-aware).
+- **`scripts/run_secure.sh`** — orchestrates cert/hosts checks then
+  launches HTTPS on the configured port and prefix.
+- README section documenting the secure launch flow.
+
+### Changed
+- Hardcoded `/api/...` and `/app` paths in templates now resolve via
+  `url_for()` and `request.script_root` so prefix mounting works end-to-end.
+
+## [0.3.0] - 2026-04-27
+
+### Security
+- HTML-escape all user-data fields (`company`, `sector`, `industry`, `exchange`,
+  `country`, signal/outlook labels) before injection into `innerHTML`. Defends
+  against reflected XSS via third-party API fields.
+- Replace JSON-in-HTML-attribute encoding for candidate listings with index-based
+  lookups against module-scoped arrays (eliminates the attribute-escape vector).
+- Strict regex validation on `/api/analyze` (ticker pattern) and `/api/search`
+  (length + control-char filter).
+- Sanitize all caller-provided listing metadata; fields that fail the safe-string
+  regex are dropped and re-derived from suffix inference.
+- Send hardening response headers on every request:
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy`, and a tight
+  `Content-Security-Policy` on HTML routes (`frame-ancestors 'none'`).
+- Suppress internal exception details on the API; log server-side instead.
+- Sanitize the `?ticker=` URL parameter on the dashboard before auto-running.
+
+### Container & runtime
+- `Dockerfile` now creates an unprivileged `app` user and runs the container as
+  non-root.
+- Container CMD now uses `gunicorn` (2 workers, 4 threads, 60s timeout) with
+  access + error logging.
+- Added a `HEALTHCHECK` curl probe.
+
+### Dependencies
+- Pinned major version ranges in `requirements.txt` and `pyproject.toml`
+  (flask `<4`, pandas `<3`, requests `<3`, yfinance `<0.3`).
+
+### Documentation
+- Added [SECURITY.md](SECURITY.md) detailing applied mitigations and reporting
+  flow.
+
+## [0.2.0] - 2026-04-26
+
+### Added
+- Global ticker resolver with disambiguation modal across 23+ exchanges.
+- Region-aware filter thresholds (USA, India, UK, EU, Japan, HK, Korea, Taiwan,
+  Singapore, Australia, China A-shares, Canada).
+- Tiered peer matching (industry+country → industry+region → sector+country →
+  sector+region → global industry → global sector).
+- Local-currency price display with USD-normalized market cap and live FX rates.
+- 175-ticker curated global universe (`data/universe_global.csv`).
+- Marketing landing page at `/`; dashboard moved to `/app` with `?ticker=` deeplink.
+
+### Changed
+- yfinance fallback for OHLCV when Stooq CSV is gated.
+
+## [0.1.0] - 2026-04-26
+
+### Added
+- Initial Flask app with value screen, momentum scan, cross-analysis, and
+  Buy/Watch/Avoid recommendation for US tickers.
